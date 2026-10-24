@@ -540,23 +540,31 @@ where DTO: Codable & Identifiable, DTO.ID == UUID, Local: LocalEntity, Local.DTO
 		return true
 	}
 
-	// MARK: - Merge (server's full set → reconcile the local store → refreshed array)
+	// MARK: - Replace (server's full set → replace the local store → refreshed array)
 
-	/// reconcile the local store against the group's full set and returns the
-	/// group's local entities
+	/// replace the group's local entities and pending operations with the server's
+	/// full set
 	@discardableResult
-	func merge(_ items: [DTO], for groupID: String) -> [DTO] {
-		for item in items {
-			_ = storeServerCopy(of: item)
+	func replaceAll(_ items: [DTO], for groupID: String) -> [DTO] {
+		let locals = loadAllLocal().filter { $0.groupId == groupID || $0.groupId.isEmpty }
+		let localsByID = Dictionary(uniqueKeysWithValues: locals.map { ($0.localID, $0) })
+		let serverIDs = Set(items.map(\.id))
+		let resetIDs = Set(locals.map(\.localID)).union(serverIDs)
+		let operations = (try? modelContext.fetch(FetchDescriptor<SyncOperation>())) ?? []
+		for operation in operations {
+			if operation.entityType == entityType, resetIDs.contains(operation.localID) {
+				modelContext.delete(operation)
+			}
 		}
 
-		// delete rows the server no longer has
-		let serverUUIDs = Set(items.map(\.id))
-		for local in loadAllLocal() where local.syncStatus == .synced {
-			if local.groupId == groupID || local.groupId.isEmpty,
-				!serverUUIDs.contains(local.localID)
-			{
-				modelContext.delete(local)
+		for local in locals where !serverIDs.contains(local.localID) {
+			modelContext.delete(local)
+		}
+		for item in items {
+			if let local = localsByID[item.id] {
+				local.applyServerValues(item)
+			} else if let made = Local.make(from: item, syncStatus: .synced) {
+				modelContext.insert(made)
 			}
 		}
 

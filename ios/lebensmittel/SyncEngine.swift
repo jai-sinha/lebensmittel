@@ -403,10 +403,10 @@ final class SyncEngine {
 
 		if response.isFull {
 			groceriesModel.replaceAll(
-				with: groceryStore?.merge(response.grocery, for: groupID) ?? [])
-			mealsModel.replaceAll(with: mealStore?.merge(response.meal, for: groupID) ?? [])
+				with: groceryStore?.replaceAll(response.grocery, for: groupID) ?? [])
+			mealsModel.replaceAll(with: mealStore?.replaceAll(response.meal, for: groupID) ?? [])
 			receiptsModel.replaceAll(
-				with: receiptStore?.merge(response.receipt, for: groupID) ?? [])
+				with: receiptStore?.replaceAll(response.receipt, for: groupID) ?? [])
 		} else {
 			response.grocery.forEach { applyServerUpsert($0) }
 			response.deletedIds.grocery.forEach { applyServerDelete(type: .grocery, id: $0) }

@@ -306,6 +306,7 @@ struct GroceryItemCard: View {
 				Section {
 					Button("Delete", role: .destructive) {
 						model.deleteGroceryItem(item: item)
+						showItemSheet = false
 					}
 				}
 			}
