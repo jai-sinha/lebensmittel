@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Observation
 import SwiftData
 
 // MARK: - SyncEngine
@@ -14,12 +15,14 @@ import SwiftData
 /// the durable operation queue, conflict resolution, ID remapping, and retries.
 
 @MainActor
+@Observable
 final class SyncEngine {
 	static let shared = SyncEngine()
 
 	@MainActor static var verbose = false
 
 	private var modelContext: ModelContext?
+	private var retryTask: Task<Void, Never>?
 
 	private var groceryStore: EntityStore<GroceryItem, LocalGroceryItem>?
 	private var mealStore: EntityStore<MealPlan, LocalMealPlan>?
@@ -31,6 +34,7 @@ final class SyncEngine {
 	private let groupModel = GroupModel.shared
 
 	private(set) var isSyncing = false
+	private(set) var syncError: String?
 	private var reconcileTask: Task<Void, Error>?
 
 	private init() {}
@@ -139,6 +143,8 @@ final class SyncEngine {
 			log("Offline, skipping")
 			return
 		}
+		retryTask?.cancel()
+		retryTask = nil
 		Task {
 			await drainQueue()
 		}
@@ -162,8 +168,14 @@ final class SyncEngine {
 			return
 		}
 		guard !ops.isEmpty else {
+			syncError = nil
+			retryTask?.cancel()
+			retryTask = nil
 			log("Queue empty")
 			return
+		}
+		if let failed = ops.first(where: { $0.retryCount >= 3 }) {
+			syncError = failed.lastError ?? "Changes are still waiting to sync."
 		}
 
 		log("Processing \(ops.count) operation(s)")
@@ -173,30 +185,46 @@ final class SyncEngine {
 			let entityType = op.entityType
 			let operationType = op.operationType
 
-			if op.retryCount >= 3 {
-				log("Operation \(opID) hit max retries — discarding")
-				context.delete(op)
-				try? context.save()
-				continue
-			}
-
 			do {
 				try await process(op)
 				context.delete(op)
 				try? context.save()
+				syncError = nil
 				log("✓ \(entityType.rawValue) \(operationType.rawValue) \(opID)")
 			} catch {
 				op.retryCount += 1
 				op.lastError = error.localizedDescription
 				try? context.save()
-				log(
-					"✗ \(entityType.rawValue) \(operationType.rawValue) — \(error.localizedDescription). Retry \(op.retryCount)/3. Stopping."
-				)
+				if op.retryCount >= 3 {
+					syncError = error.localizedDescription
+				}
+				let delay = Self.retryDelay(for: op.retryCount)
+				log("✗ \(entityType.rawValue) \(operationType.rawValue) — \(error.localizedDescription). Retrying in \(delay)s.")
+				scheduleRetry(after: delay)
 				return
 			}
 		}
 
 		log("Queue drained")
+	}
+
+	private func scheduleRetry(after seconds: UInt64) {
+		retryTask?.cancel()
+		retryTask = Task { [weak self] in
+			do {
+				try await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+			} catch {
+				return
+			}
+			guard let self else { return }
+			self.retryTask = nil
+			self.syncIfNeeded()
+		}
+	}
+
+	private static func retryDelay(for retryCount: Int) -> UInt64 {
+		let exponent = min(max(retryCount - 1, 0), 6)
+		return UInt64(min(1 << exponent, 60))
 	}
 
 	private func process(_ op: SyncOperation) async throws {

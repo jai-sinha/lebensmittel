@@ -19,12 +19,31 @@ final class ConnectivityMonitor {
 
 	private let monitor = NWPathMonitor()
 	private let monitorQueue = DispatchQueue(label: "com.lebensmittel.connectivity", qos: .utility)
+	private var recoveryTask: Task<Void, Never>?
 
 	private init() {
 		monitor.pathUpdateHandler = { [weak self] path in
 			let satisfied = path.status == .satisfied
 			Task { @MainActor [weak self] in
-				self?.isOnline = satisfied
+				guard let self else { return }
+				let wasOnline = self.isOnline
+				self.isOnline = satisfied
+				if satisfied && !wasOnline {
+					self.recoveryTask?.cancel()
+					self.recoveryTask = Task { [weak self] in
+						do {
+							try await Task.sleep(nanoseconds: 2_000_000_000)
+						} catch {
+							return
+						}
+						guard let self, self.isOnline else { return }
+						self.recoveryTask = nil
+						SyncEngine.shared.syncIfNeeded()
+					}
+				} else if !satisfied {
+					self.recoveryTask?.cancel()
+					self.recoveryTask = nil
+				}
 			}
 		}
 		monitor.start(queue: monitorQueue)
