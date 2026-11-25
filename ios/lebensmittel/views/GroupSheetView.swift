@@ -54,6 +54,8 @@ private struct GroupManagementSheet: View {
 		groupModel.normalizedGroupValues(activeGroup?.members ?? [])
 	}
 
+	private var isReadOnly: Bool { StatusIcon.current != nil }
+
 	// MARK: - Content sections
 
 	@ViewBuilder
@@ -100,7 +102,7 @@ private struct GroupManagementSheet: View {
 					groupItemEditor = GroupItemEditorContext(kind: .category, index: nil, initialValue: "")
 				},
 				deleteAction: { index, value in
-					pendingDeletion = PendingGroupItemDeletion(kind: .category, index: index, value: value)
+					pendingDeletion = PendingGroupItemDeletion(kind: .category, index: index, value: value, itemCount: GroceriesModel.shared.itemsByCategory[value]?.count ?? 0)
 				}
 			)
 	}
@@ -121,7 +123,7 @@ private struct GroupManagementSheet: View {
 				groupItemEditor = GroupItemEditorContext(kind: .member, index: nil, initialValue: "")
 			},
 			deleteAction: { index, value in
-				pendingDeletion = PendingGroupItemDeletion(kind: .member, index: index, value: value)
+				pendingDeletion = PendingGroupItemDeletion(kind: .member, index: index, value: value, itemCount: 0)
 			}
 		)
 	}
@@ -448,6 +450,7 @@ private struct PendingGroupItemDeletion: Identifiable {
 	let kind: GroupItemKind
 	let index: Int
 	let value: String
+	let itemCount: Int
 
 	var id: String {
 		"\(kind.rawValue)-\(index)-\(value)"
@@ -458,7 +461,10 @@ private struct PendingGroupItemDeletion: Identifiable {
 	}
 
 	var message: String {
-		"Remove \"\(value)\" from this group?"
+		if kind == .category, itemCount > 0 {
+			return "Remove \"\(value)\" from this group and delete all \(itemCount) item\(itemCount == 1 ? "" : "s")?"
+		}
+		return "Remove \"\(value)\" from this group?"
 	}
 }
 

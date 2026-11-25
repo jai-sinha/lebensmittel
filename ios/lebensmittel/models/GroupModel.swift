@@ -219,10 +219,15 @@ final class GroupModel {
 		guard let activeGroup else { return }
 		var updatedValues = kind.values(from: activeGroup)
 		guard updatedValues.indices.contains(index) else { return }
+		let deletedValue = updatedValues[index]
 		updatedValues.remove(at: index)
 
 		do {
 			_ = try await kind.update(id: activeGroup.id, values: updatedValues)
+			if kind == .category {
+				GroceriesModel.shared.groceryItems.removeAll { $0.category == deletedValue }
+				Task { try? await SyncEngine.shared.reconcile() }
+			}
 		} catch {
 			errorMessage = UserFacingError.message(for: error)
 		}
