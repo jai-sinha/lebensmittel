@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -563,20 +564,13 @@ func UpdateGroup(ctx context.Context, id string, updates map[string]any) (*model
 	args := []any{id}
 	argID := 2
 
-	for _, field := range []struct {
-		key    string
-		column string
-	}{
-		{key: "name", column: "name"},
-		{key: "categories", column: "categories"},
-		{key: "members", column: "members"},
-	} {
-		value, exists := updates[field.key]
+	for _, key := range []string{"name", "categories", "members"} {
+		value, exists := updates[key]
 		if !exists {
 			continue
 		}
 
-		setParts = append(setParts, fmt.Sprintf("%s = $%d", field.column, argID))
+		setParts = append(setParts, fmt.Sprintf("%s = $%d", key, argID))
 		args = append(args, value)
 		argID++
 	}
@@ -588,8 +582,56 @@ func UpdateGroup(ctx context.Context, id string, updates map[string]any) (*model
 		"UPDATE groups SET %s WHERE id = $1 RETURNING id, name, categories, members",
 		strings.Join(setParts, ", "),
 	)
+
 	var group models.Group
-	err := db.QueryRow(ctx, query, args...).Scan(&group.ID, &group.Name, &group.Categories, &group.Members)
+	err := withTx(ctx, func(tx pgx.Tx) error {
+
+		if newCats, ok := updates["categories"].([]string); ok {
+			var oldCats []string
+			if err := tx.QueryRow(ctx, `SELECT categories FROM groups WHERE id = $1`, id).Scan(&oldCats); err != nil && err != pgx.ErrNoRows {
+				return err
+			}
+
+			var removed, added string
+			hasRemoved, hasAdded := false, false
+			for _, c := range oldCats {
+				if !slices.Contains(newCats, c) {
+					removed, hasRemoved = c, true
+					break
+				}
+			}
+
+			for _, c := range newCats {
+				if !slices.Contains(oldCats, c) {
+					added, hasAdded = c, true
+					break
+				}
+			}
+
+			switch {
+			case hasRemoved && hasAdded: // rename old → new
+				// log before updating while items still have the old category.
+				if _, err := tx.Exec(ctx, `INSERT INTO group_changelog (group_id, entity_type, entity_id, change_type) SELECT $1, $2, id, $3 FROM grocery_items WHERE group_id = $1 AND category = $4`, id, entityGrocery, changeUpdate, removed); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE grocery_items SET category = $1 WHERE group_id = $2 AND category = $3`, added, id, removed); err != nil {
+					return err
+				}
+
+			case hasRemoved: // delete: drop the bucket and its items
+				if _, err := tx.Exec(ctx, `INSERT INTO group_changelog (group_id, entity_type, entity_id, change_type) SELECT $1, $2, id, $3 FROM grocery_items WHERE group_id = $1 AND category = $4`, id, entityGrocery, changeDelete, removed); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `DELETE FROM grocery_items WHERE group_id = $1 AND category = $2`, id, removed); err != nil {
+					return err
+				}
+			default: // add or reorder: group update only
+			}
+		}
+
+		return tx.QueryRow(ctx, query, args...).Scan(&group.ID, &group.Name, &group.Categories, &group.Members)
+	})
+
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
