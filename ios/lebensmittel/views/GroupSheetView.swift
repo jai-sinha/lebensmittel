@@ -71,6 +71,20 @@ private struct GroupManagementSheet: View {
 	}
 
 	@ViewBuilder
+	private var readOnlyBanner: some View {
+		if let status = StatusIcon.current {
+			Text("\(status.accessibilityLabel) — group is read-only")
+				.font(.footnote)
+				.foregroundStyle(.secondary)
+				.padding(12)
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.background(Color.gray.opacity(0.1))
+				.clipShape(RoundedRectangle(cornerRadius: 12))
+				.listRowInsets(EdgeInsets())
+		}
+	}
+
+	@ViewBuilder
 	private var categoriesSection: some View {
 		listSection(
 				headerLabel: "Categories",
@@ -288,6 +302,7 @@ private struct GroupManagementSheet: View {
 		NavigationStack {
 			List {
 				errorBanner
+				readOnlyBanner
 
 				if activeGroup != nil {
 					groupsSection
@@ -300,6 +315,8 @@ private struct GroupManagementSheet: View {
 				controlsSection
 				preferencesSection
 			}
+			.disabled(isReadOnly)
+			.opacity(isReadOnly ? 0.5 : 1)
 			.listStyle(.insetGrouped)
 			.navigationTitle("Groups")
 			.navigationBarTitleDisplayMode(.inline)
