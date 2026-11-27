@@ -76,8 +76,9 @@ struct lebensmittelApp: App {
 	}
 
 	private func backgroundReconcile() async {
-		guard ConnectivityMonitor.shared.isOnline else { return }
-		guard groupModel.hasActiveGroup else { return }
+		let needsReconcile = (ConnectivityMonitor.shared.isOnline && groupModel.hasActiveGroup
+			&& SocketService.shared.isConnectedForSync)
+	 	guard needsReconcile else { return }
 
 		do {
 			try await SyncEngine.shared.reconcile()
